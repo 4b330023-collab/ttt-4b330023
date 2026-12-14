@@ -1,0 +1,400 @@
+﻿<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MQTT 圈圈叉叉 - 雙人對戰 / 觀戰 / 仲裁者整合版</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif; background: #f1f5f9; display: flex; justify-content: center; padding: 14px; margin: 0; }
+  .card { background: #fff; padding: 18px; border-radius: 14px; width: 100%; max-width: 440px; box-shadow: 0 4px 15px rgba(0,0,0,0.08); text-align: center; }
+  h2 { margin-top: 0; color: #1e3a8a; font-size: 18px; }
+  .room-join-box { background: #f0fdf4; border: 2px solid #86efac; padding: 12px; border-radius: 8px; margin-bottom: 12px; text-align: left; }
+  .room-row { display: flex; gap: 8px; margin-top: 6px; }
+  .room-row input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 15px; font-weight: bold; }
+  .room-row button { padding: 8px 12px; background: #0284c7; color: #fff; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; white-space: nowrap; }
+  .share-btn { width: 100%; margin-top: 8px; padding: 8px; background: #10b981; color: #fff; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; }
+  .role-box { background: #eff6ff; padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; text-align: left; }
+  .role-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+  .role-btn { padding: 9px 4px; border: 2px solid #93c5fd; background: #fff; border-radius: 6px; cursor: pointer; font-weight: bold; color: #1e40af; font-size: 13px; }
+  .role-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .role-btn.arbiter-btn.active { background: #d97706; border-color: #d97706; color: #fff; }
+  .sym-bar { background: #fefce8; border: 1px solid #fde047; padding: 10px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
+  .status-banner { padding: 10px; border-radius: 8px; font-weight: bold; font-size: 14px; margin-bottom: 14px; background: #e2e8f0; color: #0f172a; }
+  .board { display: grid; grid-template-columns: repeat(3, 86px); gap: 8px; justify-content: center; margin: 14px 0; }
+  .cell { width: 86px; height: 86px; font-size: 38px; font-weight: bold; border: 2px solid #64748b; border-radius: 10px; background: #f8fafc; cursor: pointer; }
+  .cell:disabled { cursor: not-allowed; opacity: 0.85; }
+  .cell.selected { background: #fef08a; border-color: #eab308; transform: scale(1.03); }
+  .confirm-btn { width: 100%; padding: 12px; font-size: 16px; font-weight: bold; background: #16a34a; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
+  .confirm-btn:disabled { background: #94a3b8; cursor: not-allowed; }
+  .reset-btn { width: 100%; padding: 10px; font-size: 14px; font-weight: bold; background: #ef4444; color: #fff; border: none; border-radius: 8px; cursor: pointer; margin-top: 8px; }
+  .log-box { background: #0f172a; color: #38bdf8; font-family: monospace; font-size: 11px; padding: 8px; border-radius: 6px; margin-top: 10px; text-align: left; max-height: 95px; overflow-y: auto; display: none; }
+  .meta { font-size: 11px; color: #64748b; margin-top: 12px; text-align: left; background: #f8fafc; padding: 8px; border-radius: 6px; word-break: break-all; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>⭕❌ MQTT 圈圈叉叉（對戰 / 觀戰 / 仲裁者）</h2>
+
+  <div class="room-join-box">
+    <div style="font-size:13px;">
+      <b>1. 房號設定（同房號即可對戰/觀戰/主持）：</b>
+      <span id="connState" style="float:right; color:red; font-weight:bold;">連線中...</span>
+    </div>
+    <div class="room-row">
+      <input type="text" id="roomInput" value="4B330023" placeholder="輸入房號 (如 4B330023)">
+      <button onclick="joinRoom()">🚪 建立 / 切換房間</button>
+    </div>
+    <button class="share-btn" onclick="copyInviteLink()">🔗 複製邀請連結</button>
+    <div style="font-size:12px; color:#15803d; margin-top:6px;">
+      目前所在房間：<b id="activeRoomText">4B330023</b>
+    </div>
+  </div>
+
+  <div class="role-box">
+    <div><b>2. 選擇你的身分：</b></div>
+    <div class="role-btns">
+      <button class="role-btn active" id="btnA" onclick="setRole('A')">玩家甲 (先手)</button>
+      <button class="role-btn" id="btnB" onclick="setRole('B')">玩家乙 (後手)</button>
+      <button class="role-btn" id="btnS" onclick="setRole('S')">👀 觀戰者</button>
+      <button class="role-btn arbiter-btn" id="btnM" onclick="setRole('M')">⚖️ 仲裁者 (主持)</button>
+    </div>
+  </div>
+
+  <div class="sym-bar" id="symBox">
+    <div><b>3. 符號分配：</b>甲 = <b id="dispA">未選</b> ｜ 乙 = <b id="dispB">未選</b></div>
+    <div id="symPicker" style="margin-top:8px;">
+      選擇你的棋子：
+      <button onclick="chooseSymbol('O')" style="padding:4px 12px; cursor:pointer; font-weight:bold;">選 ⭕ (O)</button>
+      <button onclick="chooseSymbol('X')" style="padding:4px 12px; cursor:pointer; font-weight:bold;">選 ❌ (X)</button>
+    </div>
+  </div>
+
+  <div class="status-banner" id="banner">正在同步房間最新棋局...</div>
+
+  <div class="board" id="board"></div>
+
+  <button class="confirm-btn" id="confirmBtn" onclick="submitMove()" disabled>請先點擊空格預選位置</button>
+  <button class="reset-btn" id="resetBtn" onclick="resetRoomGame()" style="display:none;">🔄 重置本房棋盤（清空 Retain 狀態）</button>
+
+  <div class="log-box" id="arbiterLog"></div>
+
+  <div class="meta">
+    <div><b>監聽指令 Topic：</b><code id="actTopicDisp">/TTT/4B330023/room/4B330023/action</code></div>
+    <div><b>廣播棋局 Topic (Retain)：</b><code id="subTopicDisp">/TTT/4B330023/room/4B330023/state</code></div>
+    <div><b>最後狀態更新時間：</b><span id="lastTime">新房間（等待玩家甲先手）</span></div>
+  </div>
+</div>
+
+<script>
+  const urlParams = new URLSearchParams(window.location.search);
+  let currentRoom = (urlParams.get('room') || '4B330023').trim();
+  const initRole = (urlParams.get('role') || 'A').toUpperCase();
+  document.getElementById('roomInput').value = currentRoom;
+  document.getElementById('activeRoomText').textContent = currentRoom;
+
+  const client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
+  let isConnected = false;
+  let myRole = ['A', 'B', 'S', 'M'].includes(initRole) ? initRole : 'A';
+  let pendingIdx = null;
+  let fallbackTimer = null;
+
+  function getActionTopic(room) {
+    return `/TTT/4B330023/room/${room}/action`;
+  }
+  function getStateTopic(room) {
+    return `/TTT/4B330023/room/${room}/state`;
+  }
+
+  function createEmptyState(room) {
+    return {
+      roomId: room,
+      board: Array(9).fill(''),
+      turn: 'A',
+      symbols: { A: '', B: '' },
+      winner: null,
+      updatedAt: ''
+    };
+  }
+
+  let gameState = createEmptyState(currentRoom);
+
+  function addLog(msg) {
+    const box = document.getElementById('arbiterLog');
+    const t = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+    box.innerHTML += `<div>[${t}] ${msg}</div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function checkWinner(board) {
+    const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+    for (let [a,b,c] of lines) {
+      if (board[a] && board[a] === board[b] && board[a] === board[c]) return board[a];
+    }
+    return board.includes('') ? null : 'DRAW';
+  }
+
+  function applyActionToState(state, action) {
+    const nextState = JSON.parse(JSON.stringify(state));
+    if (action.type === 'RESET') {
+      return createEmptyState(currentRoom);
+    }
+    if (action.type === 'CHOOSE_SYMBOL') {
+      if (!nextState.symbols[action.role]) {
+        const other = action.role === 'A' ? 'B' : 'A';
+        nextState.symbols[action.role] = action.symbol;
+        nextState.symbols[other] = action.symbol === 'O' ? 'X' : 'O';
+      }
+      return nextState;
+    }
+    if (action.type === 'MOVE') {
+      if (nextState.winner || nextState.turn !== action.role) return null;
+      if (nextState.board[action.index] !== '') return null;
+      if (!nextState.symbols[action.role]) {
+        const def = action.role === 'A' ? 'O' : 'X';
+        nextState.symbols[action.role] = def;
+        nextState.symbols[action.role === 'A' ? 'B' : 'A'] = def === 'O' ? 'X' : 'O';
+      }
+      const sym = nextState.symbols[action.role];
+      nextState.board[action.index] = sym;
+      const winSym = checkWinner(nextState.board);
+      if (winSym === 'DRAW') {
+        nextState.winner = 'DRAW';
+      } else if (winSym) {
+        nextState.winner = nextState.symbols.A === winSym ? 'A' : 'B';
+      } else {
+        nextState.turn = nextState.turn === 'A' ? 'B' : 'A';
+      }
+      return nextState;
+    }
+    return null;
+  }
+
+  function broadcastState(newState, sourceLabel) {
+    if (!isConnected) return;
+    newState.updatedAt = new Date().toLocaleString('zh-TW', { hour12: false });
+    gameState = newState;
+    pendingIdx = null;
+    client.publish(getStateTopic(currentRoom), JSON.stringify(gameState), { retain: true, qos: 1 });
+    if (myRole === 'M') {
+      addLog(`[房間 ${currentRoom}] ${sourceLabel} 已廣播最新棋局 (Retain: true)`);
+    }
+    updateUI();
+  }
+
+  function dispatchAction(actionObj) {
+    if (!isConnected) { alert('尚未連上 MQTT 伺服器，請稍候！'); return; }
+    // 先發送指令至 action Topic（供獨立仲裁者接收）
+    client.publish(getActionTopic(currentRoom), JSON.stringify(actionObj), { qos: 1 });
+
+    // 若 450ms 內沒有外部仲裁者回應更新 state，前端自動執行自我仲裁並廣播 Retain（防止未開仲裁者時卡住）
+    const expectedState = applyActionToState(gameState, actionObj);
+    if (!expectedState) return;
+    clearTimeout(fallbackTimer);
+    fallbackTimer = setTimeout(() => {
+      broadcastState(expectedState, '自動仲裁');
+    }, 450);
+  }
+
+  function subscribeRoom(room) {
+    document.getElementById('actTopicDisp').textContent = getActionTopic(room);
+    document.getElementById('subTopicDisp').textContent = getStateTopic(room);
+    if (isConnected) {
+      client.subscribe(getStateTopic(room));
+      client.subscribe(getActionTopic(room));
+    }
+  }
+
+  client.on('connect', () => {
+    isConnected = true;
+    const c = document.getElementById('connState');
+    c.textContent = myRole === 'M' ? '已連線並監聽中' : '已連線';
+    c.style.color = '#16a34a';
+    subscribeRoom(currentRoom);
+    if (myRole === 'M') {
+      addLog(`已連上 Broker，開始主持房間 ${currentRoom}`);
+    }
+    updateUI();
+  });
+
+  client.on('message', (topic, message) => {
+    const payload = message.toString();
+    if (!payload) return;
+    try {
+      const data = JSON.parse(payload);
+      if (topic === getStateTopic(currentRoom)) {
+        clearTimeout(fallbackTimer);
+        gameState = data;
+        pendingIdx = null;
+        updateUI();
+      } else if (topic === getActionTopic(currentRoom) && myRole === 'M') {
+        addLog(`收到指令：${JSON.stringify(data)}`);
+        const nextState = applyActionToState(gameState, data);
+        if (nextState) {
+          broadcastState(nextState, '仲裁確認');
+        }
+      }
+    } catch (e) {}
+  });
+
+  function joinRoom() {
+    const newRoom = document.getElementById('roomInput').value.trim();
+    if (!newRoom) { alert('請輸入房號！'); return; }
+    if (isConnected) {
+      client.unsubscribe(getStateTopic(currentRoom));
+      client.unsubscribe(getActionTopic(currentRoom));
+    }
+    currentRoom = newRoom;
+    pendingIdx = null;
+    gameState = createEmptyState(currentRoom);
+    document.getElementById('activeRoomText').textContent = currentRoom;
+    if (window.location.protocol.startsWith('http')) {
+      try {
+        window.history.replaceState({}, '', `${window.location.pathname}?room=${encodeURIComponent(currentRoom)}`);
+      } catch (e) {}
+    }
+    subscribeRoom(currentRoom);
+    if (myRole === 'M') addLog(`切換主持房間至 ${currentRoom}`);
+    updateUI();
+  }
+
+  function setRole(role) {
+    myRole = role;
+    pendingIdx = null;
+    document.querySelectorAll('.role-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('btn' + role).classList.add('active');
+    const c = document.getElementById('connState');
+    if (isConnected) {
+      c.textContent = myRole === 'M' ? '已連線並監聽中' : '已連線';
+    }
+    document.getElementById('arbiterLog').style.display = myRole === 'M' ? 'block' : 'none';
+    if (myRole === 'M') addLog(`切換為仲裁者身分，監聽房間 ${currentRoom}`);
+    updateUI();
+  }
+
+  function chooseSymbol(sym) {
+    if (myRole === 'S' || myRole === 'M' || gameState.symbols[myRole]) return;
+    dispatchAction({ type: 'CHOOSE_SYMBOL', role: myRole, symbol: sym });
+  }
+
+  function selectCell(idx) {
+    if (myRole === 'S' || myRole === 'M' || gameState.winner || gameState.turn !== myRole) return;
+    if (gameState.board[idx] !== '') return;
+    pendingIdx = idx;
+    updateUI();
+  }
+
+  function submitMove() {
+    if (myRole === 'S' || myRole === 'M' || pendingIdx === null || gameState.turn !== myRole || gameState.winner) return;
+    if (gameState.board[pendingIdx] !== '') return;
+    dispatchAction({ type: 'MOVE', role: myRole, index: pendingIdx });
+  }
+
+  function resetRoomGame() {
+    if (myRole === 'S') return;
+    if (myRole === 'M') {
+      broadcastState(createEmptyState(currentRoom), '仲裁者重置');
+    } else {
+      dispatchAction({ type: 'RESET', role: myRole });
+    }
+  }
+
+  function copyInviteLink() {
+    const baseUrl = window.location.href.split('?')[0];
+    const inviteUrl = `${baseUrl}?room=${encodeURIComponent(currentRoom)}`;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(inviteUrl).then(() => {
+        alert(`已複製房號 [${currentRoom}] 邀請連結：\n\n${inviteUrl}`);
+      }).catch(() => {
+        prompt('請複製以下連結：', inviteUrl);
+      });
+    } else {
+      prompt('請複製以下連結：', inviteUrl);
+    }
+  }
+
+  function updateUI() {
+    document.getElementById('dispA').textContent = gameState.symbols.A || '未選';
+    document.getElementById('dispB').textContent = gameState.symbols.B || '未選';
+    document.getElementById('lastTime').textContent = gameState.updatedAt || '新房間（等待玩家甲出牌）';
+
+    const picker = document.getElementById('symPicker');
+    if (myRole === 'S' || myRole === 'M' || gameState.symbols[myRole]) {
+      picker.style.display = 'none';
+    } else {
+      picker.style.display = 'block';
+    }
+
+    const banner = document.getElementById('banner');
+    const isMyTurn = (myRole === 'A' || myRole === 'B') && (myRole === gameState.turn) && !gameState.winner;
+
+    if (gameState.winner) {
+      banner.style.background = '#fef08a';
+      banner.textContent = gameState.winner === 'DRAW' ? '🤝 遊戲結束：雙方平手！' : `🏆 遊戲結束：玩家${gameState.winner === 'A' ? '甲' : '乙'} 獲勝！`;
+    } else if (myRole === 'M') {
+      banner.style.background = '#fef3c7';
+      banner.textContent = `⚖️ 仲裁者主持中（房號 ${currentRoom}）：目前輪到玩家${gameState.turn === 'A' ? '甲' : '乙'} 出牌`;
+    } else if (myRole === 'S') {
+      banner.style.background = '#e0e7ff';
+      banner.textContent = `👀 觀戰中（房號 ${currentRoom}）：輪到玩家${gameState.turn === 'A' ? '甲' : '乙'}`;
+    } else if (isMyTurn) {
+      banner.style.background = '#dcfce7';
+      banner.textContent = `🟢 輪到你（玩家${myRole === 'A' ? '甲' : '乙'}）出牌！請點空格後按確定`;
+    } else {
+      banner.style.background = '#fee2e2';
+      banner.textContent = `⏳ 請等待對手（玩家${gameState.turn === 'A' ? '甲' : '乙'}）出牌...`;
+    }
+
+    const b = document.getElementById('board');
+    b.innerHTML = '';
+    const mySym = gameState.symbols[myRole] || (myRole === 'A' ? 'O' : 'X');
+
+    gameState.board.forEach((val, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'cell';
+      if (val !== '') {
+        btn.textContent = val;
+        btn.style.color = val === 'O' ? '#16a34a' : '#dc2626';
+        btn.disabled = true;
+      } else if (pendingIdx === idx) {
+        btn.textContent = mySym;
+        btn.classList.add('selected');
+        btn.style.color = '#ca8a04';
+      } else {
+        btn.disabled = !isMyTurn;
+      }
+      btn.onclick = () => selectCell(idx);
+      b.appendChild(btn);
+    });
+
+    const cBtn = document.getElementById('confirmBtn');
+    const rBtn = document.getElementById('resetBtn');
+    rBtn.style.display = (myRole === 'M' || (myRole !== 'S' && (gameState.winner || gameState.board.some(x => x !== '')))) ? 'block' : 'none';
+
+    if (myRole === 'M') {
+      cBtn.style.display = 'none';
+    } else {
+      cBtn.style.display = 'block';
+      if (myRole === 'S') {
+        cBtn.disabled = true;
+        cBtn.textContent = '👀 觀戰者只能觀看，無法出牌';
+      } else if (gameState.winner) {
+        cBtn.disabled = true;
+        cBtn.textContent = '本局已結束（可按下方紅色按鈕重新開局）';
+      } else if (!isMyTurn) {
+        cBtn.disabled = true;
+        cBtn.textContent = '等待對手出牌中...';
+      } else if (pendingIdx === null) {
+        cBtn.disabled = true;
+        cBtn.textContent = '請點擊上方空格預選位置';
+      } else {
+        cBtn.disabled = false;
+        cBtn.textContent = `✅ 確定出牌（下在第 ${pendingIdx + 1} 格）`;
+      }
+    }
+  }
+
+  setRole(myRole);
+</script>
+</body>
+</html>
